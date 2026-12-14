@@ -8,7 +8,7 @@ import nox.path
 from nox.path import PathError
 from nox.collections import OrderedDict, LRUCache
 import glyph.api
-from glyph.api import Value
+from glyph.api import Value, OutputMode
 
 class AuditBaseError(Exception):
     code: str
@@ -31,8 +31,8 @@ def _make_filter(suffix: str) -> (str) -> str:
     return apply_suffix
 
 # 1. Core package import & version
-nox.test.assert_eq_str(glyph.api.engine_version(), "1.2.0", "engine version")
-nox.test.assert_eq_str(glyph.api.min_nox_version(), "2.2.38", "min nox version")
+nox.test.assert_eq_str(glyph.api.engine_version(), "1.3.0", "engine version")
+nox.test.assert_eq_str(glyph.api.min_nox_version(), "2.9.11", "min nox version")
 
 # 2. Enum Value + OrderedDict + list[Value] + match exhaustiveness
 entries: OrderedDict[str, Value] = OrderedDict[str, Value]()
@@ -115,3 +115,38 @@ def _audit_scalar_match(code: int) -> str:
         case _:
             return "other"
 nox.test.assert_eq_str(_audit_scalar_match(2), "low", "scalar int match works in 2.2.38")
+
+# 11. noxc 2.9.11 SIMD strings, NUL-safe join, stable list handles, enum OR-patterns & enum defaults
+simd_sample: str = "abc<def>&\"g\""
+hit_idx: int = nox.strings.index_of_any_byte(simd_sample, "&<>\"'", 0)
+nox.test.assert_eq_int(hit_idx, 3, "index_of_any_byte finds first HTML special byte")
+nox.test.assert_eq_str(nox.strings.byte_slice(simd_sample, 0, hit_idx), "abc", "byte_slice extracts clean prefix")
+nox.test.assert_eq_int(nox.strings.index_of_byte(simd_sample, 0, 0), -1, "index_of_byte returns -1 when absent")
+nox.test.assert_true(not nox.strings.has_ctl("clean_header-1"), "has_ctl false on clean string")
+nox.test.assert_true(nox.strings.has_ctl("bad\nline"), "has_ctl true on LF")
+nox.test.assert_true(nox.strings.is_ascii_token("href"), "is_ascii_token accepts RFC token")
+
+nul_joined: str = nox.strings.join(["a", nox.strings.char_from_byte(0), "b"], "")
+nox.test.assert_eq_int(nox.strings.byte_len(nul_joined), 3, "nox.strings.join preserves embedded NUL bytes in 2.9.11")
+
+class _AuditListHolder:
+    xs: list[str]
+    def __init__(self: _AuditListHolder) -> None:
+        init_xs: list[str] = []
+        self.xs = init_xs
+    def push(self: _AuditListHolder, v: str) -> None:
+        self.xs.append(v)
+
+lh: _AuditListHolder = _AuditListHolder()
+lh.push("one")
+lh.push("two")
+nox.test.assert_eq_int(len(lh.xs), 2, "stable list handle allows direct self.xs.append")
+
+def _audit_enum_or(m: OutputMode) -> str:
+    match m:
+        case OutputMode.Html | OutputMode.Xml:
+            return "markup"
+        case _:
+            return "other"
+
+nox.test.assert_eq_str(_audit_enum_or(OutputMode.Html), "markup", "enum OR-pattern works in 2.9.11")

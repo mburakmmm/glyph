@@ -115,16 +115,14 @@ class GlyphWriter:
         if blen == 0:
             return
         self.tracker.consume_output_bytes(blen, span)
-        cur: list[str] = self.chunks
-        cur.append(chunk)
-        self.chunks = cur
+        self.chunks.append(chunk)
         self.buffered_bytes = self.buffered_bytes + blen
         self.bytes_written = self.bytes_written + blen
         if self.has_sink:
-            if self.buffered_bytes >= self.flush_threshold_bytes or len(cur) >= 512:
+            if self.buffered_bytes >= self.flush_threshold_bytes or len(self.chunks) >= 512:
                 self._emit_batch(span)
         else:
-            if len(cur) >= 512:
+            if len(self.chunks) >= 512:
                 self._emit_batch(span)
 
     def flush(self: GlyphWriter) -> None:

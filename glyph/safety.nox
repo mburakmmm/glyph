@@ -62,64 +62,44 @@ def _is_unsafe_raw_attr_name(attr_lower: str) -> bool:
 def _is_event_handler_attr(attr_lower: str) -> bool:
     return len(attr_lower) >= 3 and nox.strings.starts_with(attr_lower, "on")
 
-# O(n) HTML escaping with zero allocation when no special characters are present.
+# O(n) HTML escaping with SIMD byte scan and zero allocation when no special characters are present.
 # Rejects NUL bytes in HTML output to prevent truncation/bypass payloads.
 def escape_html_with_span(s: str, span: SourceSpan) -> str:
     blen: int = nox.strings.byte_len(s)
     if blen == 0:
         return ""
-    has_special: bool = False
-    i: int = 0
-    while i < blen and not has_special:
-        b: int = nox.strings.byte_at(s, i)
-        if b == 38 or b == 60 or b == 62 or b == 34 or b == 39 or b == 0:
-            has_special = True
-        else:
-            i = i + 1
-    if not has_special:
+    if nox.strings.index_of_byte(s, 0, 0) >= 0:
+        raise GlyphSecurityError(
+            GLYPH_SECURITY_CONTEXT,
+            "NUL byte is not allowed in HTML output",
+            span,
+            "strip NUL bytes from untrusted input"
+        )
+    hit: int = nox.strings.index_of_any_byte(s, "&<>\"'", 0)
+    if hit < 0:
         return s
 
     parts: list[str] = []
-    bpos: int = 0
-    cpos: int = 0
-    seg_cstart: int = 0
-    while bpos < blen:
-        b0: int = nox.strings.byte_at(s, bpos)
-        if b0 == 0:
-            raise GlyphSecurityError(
-                GLYPH_SECURITY_CONTEXT,
-                "NUL byte is not allowed in HTML output",
-                span,
-                "strip NUL bytes from untrusted input"
-            )
-        if b0 == 38 or b0 == 60 or b0 == 62 or b0 == 34 or b0 == 39:
-            if cpos > seg_cstart:
-                parts.append(s[seg_cstart:cpos])
-            if b0 == 38:
+    seg_start: int = 0
+    while hit >= 0:
+        if hit > seg_start:
+            parts.append(nox.strings.byte_slice(s, seg_start, hit))
+        b0: int = nox.strings.byte_at(s, hit)
+        match b0:
+            case 38:
                 parts.append("&amp;")
-            elif b0 == 60:
+            case 60:
                 parts.append("&lt;")
-            elif b0 == 62:
+            case 62:
                 parts.append("&gt;")
-            elif b0 == 34:
+            case 34:
                 parts.append("&quot;")
-            else:
+            case _:
                 parts.append("&#39;")
-            bpos = bpos + 1
-            cpos = cpos + 1
-            seg_cstart = cpos
-        else:
-            if b0 < 128:
-                bpos = bpos + 1
-            elif b0 < 224:
-                bpos = bpos + 2
-            elif b0 < 240:
-                bpos = bpos + 3
-            else:
-                bpos = bpos + 4
-            cpos = cpos + 1
-    if cpos > seg_cstart:
-        parts.append(s[seg_cstart:cpos])
+        seg_start = hit + 1
+        hit = nox.strings.index_of_any_byte(s, "&<>\"'", seg_start)
+    if seg_start < blen:
+        parts.append(nox.strings.byte_slice(s, seg_start, blen))
     return nox.strings.join(parts, "")
 
 def escape_html(s: str) -> str:
@@ -586,6 +566,8 @@ def _is_trusted_ctx_for(mctx: MarkupContext, expected: MarkupContext) -> bool:
     return mctx == expected
 
 def _validate_xml_chars(text: str, span: SourceSpan) -> None:
+    if not nox.strings.has_ctl(text):
+        return
     blen: int = nox.strings.byte_len(text)
     i: int = 0
     while i < blen:
@@ -600,18 +582,13 @@ def _validate_xml_chars(text: str, span: SourceSpan) -> None:
         i = i + 1
 
 def _validate_email_subject(text: str, span: SourceSpan) -> None:
-    blen: int = nox.strings.byte_len(text)
-    i: int = 0
-    while i < blen:
-        b: int = nox.strings.byte_at(text, i)
-        if b == 0 or b == 10 or b == 13:
-            raise GlyphSecurityError(
-                GLYPH_SECURITY_CONTEXT,
-                "CR/LF/NUL control characters are forbidden in EmailSubject output (header injection blocked)",
-                span,
-                "render single-line email subjects without newline characters"
-            )
-        i = i + 1
+    if nox.strings.index_of_any_byte(text, "\r\n", 0) >= 0 or nox.strings.index_of_byte(text, 0, 0) >= 0:
+        raise GlyphSecurityError(
+            GLYPH_SECURITY_CONTEXT,
+            "CR/LF/NUL control characters are forbidden in EmailSubject output (header injection blocked)",
+            span,
+            "render single-line email subjects without newline characters"
+        )
 
 def validate_static_text_for_mode(text: str, mode: OutputMode, span: SourceSpan) -> None:
     match mode:

@@ -1,10 +1,14 @@
 {
   "name": "glyph",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": "nox",
   "description": "Independent, statically typed, security-first template engine for NOX",
+  "tags": ["template", "html", "jinja", "ssr", "security", "wasm"],
   "license": "MIT",
   "repository": "https://github.com/mburakmmm/glyph",
+  "publish": {
+    "ref": "v{version}"
+  },
   "entry": "glyph/api.nox",
   "bin": {
     "name": "glyph",

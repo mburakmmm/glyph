@@ -58,16 +58,12 @@ def validate_logical_template_name(name: str) -> str:
     b0: int = nox.strings.byte_at(name, 0)
     if b0 == 47 or b0 == 92:
         raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "absolute or UNC template paths are forbidden", sp, "use a relative logical template name")
-    i: int = 0
-    while i < blen:
-        b: int = nox.strings.byte_at(name, i)
-        if b == 0:
-            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "NUL byte in template path is forbidden", sp, "remove NUL bytes")
-        if b == 92:
-            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "backslash separator in template path is forbidden", sp, "use forward slashes '/'")
-        if b == 58:
-            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "drive or scheme colon ':' in template path is forbidden", sp, "use a relative logical template name")
-        i = i + 1
+    if nox.strings.index_of_byte(name, 0, 0) >= 0:
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "NUL byte in template path is forbidden", sp, "remove NUL bytes")
+    if nox.strings.index_of_byte(name, 92, 0) >= 0:
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "backslash separator in template path is forbidden", sp, "use forward slashes '/'")
+    if nox.strings.index_of_byte(name, 58, 0) >= 0:
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "drive or scheme colon ':' in template path is forbidden", sp, "use a relative logical template name")
     lower_name: str = nox.strings.lower(name)
     if _has_percent_escape_hazard(lower_name):
         raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "percent-encoded traversal sequence is forbidden", sp, "use plain relative paths")

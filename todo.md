@@ -366,3 +366,13 @@ Her PoC derlenip `noxc check` + `noxc test` ile doğrulanmış ve sonucu `docs/c
 - [x] Skaler `match` (`glyph/safety.nox`, `glyph/diagnostics.nox`, `cli/app.nox`) ve yaprak/barındırılan modüllerde `__all__` derleme-zamanı API koruması.
 - [x] `nox.wasm.Limits` (`strict_limits()`) çok kiracılı sandbox host örneği (`examples/wasm_multitenant_host/main.nox`) ve `nox.safehttp` uzaktan şablon yükleyici tarifi (`docs/loaders.md`).
 - [x] `noxc 2.2.38` 3-tur benchmark yenilemesi (`docs/performance.md`) ve tam çapraz-platform CI/Release/`noxc publish`.
+
+---
+
+## Faz 13 — `v1.3.0`: NOX `2.9.11` Entegrasyonu & SIMD / WASM Reactor
+
+- [x] Toolchain & manifest uyumu: `v2.9.11` CI/Release pinleri, `nox.json` `"tags"` + `"publish": {"ref": "v{version}"}`, `docs/compatibility.md` (`noxc 2.9.11` matris güncellemesi).
+- [x] `nox.strings` SIMD bayt taraması (`index_of_any_byte`, `index_of_byte`, `byte_slice`, `has_ctl`): `glyph/safety.nox`, `glyph/loader.nox` ve `integrations/nyx/glyph_nyx.nox`.
+- [x] Kararlı liste başlığı (`v2.2.43+`): `glyph/writer.nox` içinde doğrudan `self.chunks.append(chunk)`.
+- [x] WASM `--reactor` örneği (`examples/wasm_reactor/main.nox`, `@export def render_card`) ve CI `WASM Smoke & SBOM` kapısına eklenmesi.
+- [x] `tests/audit/audit_test.nox` genişletmesi, `noxc 2.9.11` benchmark yenilemesi (`docs/performance.md`) ve `noxc publish --dry-run --json` / `noxc publish`.

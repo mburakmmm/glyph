@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
+### Added
+- **NOX `2.9.11` Toolchain & Manifest Alignment:** Pinned CI/Release/minimum NOX version to `2.9.11` (`GLYPH_VERSION = "1.3.0"`, `GLYPH_MIN_NOX_VERSION = "2.9.11"`), added `"tags"` and `"publish": {"ref": "v{version}"}` to `nox.json` (validated with `noxc publish --dry-run --json`), and updated `docs/compatibility.md`.
+- `examples/wasm_reactor/main.nox`: Freestanding-safe WASM `--reactor` example exporting `@export def render_card(title, url)` for JS `loadNoxReactor` hosts; added `glyph_reactor.wasm` build check to CI `WASM Smoke & SBOM`.
+- Expanded `tests/audit/audit_test.nox` for `nox.strings` SIMD byte scanners, embedded-NUL `nox.strings.join` fix (`v2.9.11`), direct `self.xs.append()` stable list handles, and enum OR-patterns.
+
+### Changed
+- **SIMD Byte Scanning:** Updated `escape_html_with_span`, `_validate_xml_chars`, `_validate_email_subject` (`glyph/safety.nox`), `_validate_header_value` (`integrations/nyx/glyph_nyx.nox`), and `validate_logical_template_name` (`glyph/loader.nox`) to use `nox.strings.index_of_any_byte`, `index_of_byte`, `byte_slice`, and `has_ctl`.
+- **Stable List Handles (`glyph/writer.nox`):** Simplified `GlyphWriter.write` to append directly via `self.chunks.append(chunk)`.
+- Re-measured 3-round benchmarks under `noxc 2.9.11` in `docs/performance.md`.
+
 ## [1.2.0] - 2026-11-20
 
 ### Added

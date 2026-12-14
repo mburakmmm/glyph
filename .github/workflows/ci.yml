@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NOX_VERSION: "v2.2.38"
+  NOX_VERSION: "v2.9.11"
 
 jobs:
   policy-and-boundaries:
@@ -199,9 +199,11 @@ jobs:
       - name: Build wasm32-freestanding smoke targets
         run: |
           mkdir -p dist
+          noxc version --json
           noxc build --target wasm32-freestanding -o dist/glyph_api.wasm glyph/api.nox
           noxc build --target wasm32-freestanding -o dist/audit_consumer.wasm examples/audit_consumer/main.nox
           noxc build --target wasm32-freestanding -o dist/wasm_memory.wasm examples/wasm_memory/main.nox
+          noxc build --target wasm32-freestanding --reactor -o dist/glyph_reactor.wasm examples/wasm_reactor/main.nox
           ls -lh dist/*.wasm
 
       - name: Run concurrency & benchmark smoke check

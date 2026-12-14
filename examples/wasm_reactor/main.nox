@@ -1,0 +1,18 @@
+# Freestanding WASM Reactor example for Glyph (NOX 2.9.0+ `--target wasm32-freestanding --reactor`).
+# Exports `@export def render_card(title: str, url: str) -> str` for JS `loadNoxReactor` hosts
+# while preserving full Glyph contextual HTML/URL escaping and ResourceBudget bounds.
+import nox.json
+import glyph.api
+from glyph.api import MemoryLoader, Environment, Template, Context
+
+@export
+def render_card(title: str, url: str) -> str:
+    mem: MemoryLoader = MemoryLoader()
+    mem.put("card.html", "<article><h2>{{ title }}</h2><a href=\"{{ url }}\">Open</a></article>")
+    env: Environment = glyph.api.default_environment(mem)
+    tpl: Template = glyph.api.get_template("card.html", env)
+    payload: str = '{"title":' + nox.json.dump_string(title) + ',"url":' + nox.json.dump_string(url) + '}'
+    ctx: Context = glyph.api.context_from_json(payload)
+    return glyph.api.render(tpl, ctx, env)
+
+print(render_card("<WASM Reactor>", "https://noxlang.com"))
