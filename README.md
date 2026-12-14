@@ -24,7 +24,7 @@
 
 ---
 
-> **Current Release (`v1.3.0`, Phases 0–13 Complete):** Core engine, contextual HTML/URL/JS escaping with `nox.strings` SIMD byte scanning, zero-node `nox.json.pos_*` context traversal, 50+ pure filters/tests, i18n catalogs & plural rules, 6 output profiles, streaming `GlyphWriter`, `{% with %}`/`{% filter %}` blocks, `{% component %}`/`{% slot %}` DSL, `namespace()`, pure constant folding, `PackageLoader`/`ReadOnlyAdapterLoader`, `TelemetryHook`, `__all__` API boundary enforcement, `nox.wasm.Limits` multi-tenant runner, WASM `--reactor` (`@export`), opt-in **Nyx** / **Aether** / **Aura Export** adapters, `glyph` CLI (`noxc install` ready), Tree-sitter grammar & AOT codegen PoC verified across **Linux x86_64**, **Linux ARM64**, **macOS ARM64**, **Windows x86_64**, and **`wasm32-freestanding`**.
+> **Current Release (`v1.3.1`, Phases 0–14 Complete):** Core engine, contextual HTML/URL/JS escaping with `nox.strings` SIMD byte scanning, zero-node `nox.json.pos_*` context traversal, 50+ pure filters/tests, i18n catalogs & plural rules, 6 output profiles, true `O(n)` `GlyphWriter`, `{% with %}`/`{% filter %}` blocks, `{% component %}`/`{% slot %}` DSL, `namespace()`, pure constant folding + Phase 14 runtime optimizations (up to **4.3x** faster), `PackageLoader`/`ReadOnlyAdapterLoader`, `TelemetryHook`, `__all__` API boundary enforcement, `nox.wasm.Limits` multi-tenant runner, WASM `--reactor` (`@export`), opt-in **Nyx** / **Aether** / **Aura Export** adapters, `glyph` CLI (`noxc install` ready), Tree-sitter grammar & AOT codegen PoC verified across **Linux x86_64**, **Linux ARM64**, **macOS ARM64**, **Windows x86_64**, and **`wasm32-freestanding`**.
 
 ---
 
@@ -185,6 +185,7 @@ noxc sign check .
 | **Phase 11** | `v1.1.0` | `with`/`filter` blocks, `component`/`slot`, `namespace()`, const-folding, telemetry, Aura export, Tree-sitter & AOT PoC | Done (`tests/advanced/`) |
 | **Phase 12** | `v1.2.0` | NOX `2.2.38` alignment: `pos_*` JSON, `JsonWriter`, scalar `match`, `__all__`, `nox.json` `source`/`bin`, `nox.wasm.Limits` | Done (`tests/value/`, `examples/wasm_multitenant_host/`) |
 | **Phase 13** | `v1.3.0` | NOX `2.9.11` alignment: SIMD `nox.strings` scanning, stable list handles, WASM `--reactor`, `tags`/`publish.ref` | Done (`tests/audit/`, `examples/wasm_reactor/`) |
+| **Phase 14** | `v1.3.1` | Performance optimizations: loop frame reuse, `O(n)` writer, static HTML context, pre-resolved inheritance/macros, `O(1)` cache hits | Done (`benchmarks/bench_suite.nox`, `docs/performance.md`) |
 
 ---
 

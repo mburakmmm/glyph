@@ -4,6 +4,7 @@ from glyph.errors import SourceSpan, GlyphSyntaxError, GlyphSecurityError
 from glyph.errors import GLYPH_SYNTAX_INVALID_NESTING, GLYPH_SYNTAX_DUPLICATE_BLOCK, GLYPH_SECURITY_POLICY
 from glyph.expressions import Expr, ExprKind, CallArg, MapEntry
 from glyph.ast import Stmt, StmtKind, IfBranch, MacroParam, WithBinding, ComponentSlot, TemplateAst
+from glyph.safety import HtmlContextTracker, ST_DATA, ST_UNKNOWN
 
 class TemplateInfo:
     logical_name: str
@@ -308,3 +309,245 @@ def validate_ast(ast: TemplateAst, allow_dynamic_include: bool) -> TemplateInfo:
         ast.has_extends,
         ast.extends_target
     )
+
+def _expr_uses_loop(expr: Expr) -> bool:
+    match expr.kind:
+        case ExprKind.ENull | ExprKind.EBool(_) | ExprKind.EInt(_) | ExprKind.EFloat(_) | ExprKind.EStr(_):
+            return False
+        case ExprKind.EIdent(name):
+            return name == "loop"
+        case ExprKind.EList(items):
+            i: int = 0
+            while i < len(items):
+                if _expr_uses_loop(items[i]):
+                    return True
+                i = i + 1
+            return False
+        case ExprKind.EMap(entries):
+            j: int = 0
+            while j < len(entries):
+                ent: MapEntry = entries[j]
+                if _expr_uses_loop(ent.key) or _expr_uses_loop(ent.value):
+                    return True
+                j = j + 1
+            return False
+        case ExprKind.EMember(target, _):
+            return _expr_uses_loop(target)
+        case ExprKind.EIndex(target, index):
+            return _expr_uses_loop(target) or _expr_uses_loop(index)
+        case ExprKind.EUnary(_, operand):
+            return _expr_uses_loop(operand)
+        case ExprKind.EBinary(_, left, right):
+            return _expr_uses_loop(left) or _expr_uses_loop(right)
+        case ExprKind.EConditional(cond, then_expr, else_expr):
+            return _expr_uses_loop(cond) or _expr_uses_loop(then_expr) or _expr_uses_loop(else_expr)
+        case ExprKind.EFilter(target, _, args):
+            if _expr_uses_loop(target):
+                return True
+            return _args_use_loop(args)
+        case ExprKind.EIsTest(target, _, _, args):
+            if _expr_uses_loop(target):
+                return True
+            return _args_use_loop(args)
+        case ExprKind.ECall(_, args):
+            return _args_use_loop(args)
+
+def _args_use_loop(args: list[CallArg]) -> bool:
+    i: int = 0
+    while i < len(args):
+        if _expr_uses_loop(args[i].value):
+            return True
+        i = i + 1
+    return False
+
+class _LoopScanResult:
+    uses_loop: bool
+    has_inner_set: bool
+    has_closure: bool
+
+    def __init__(self: _LoopScanResult) -> None:
+        self.uses_loop = False
+        self.has_inner_set = False
+        self.has_closure = False
+
+def _scan_stmts_for_loop(stmts: list[Stmt], res: _LoopScanResult) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Stmt = stmts[i]
+        match st.kind:
+            case StmtKind.SText(_):
+                pass
+            case StmtKind.SOutput(expr):
+                if _expr_uses_loop(expr):
+                    res.uses_loop = True
+            case StmtKind.SIf(branches, else_body):
+                bi: int = 0
+                while bi < len(branches):
+                    br: IfBranch = branches[bi]
+                    if _expr_uses_loop(br.cond):
+                        res.uses_loop = True
+                    _scan_stmts_for_loop(br.body, res)
+                    bi = bi + 1
+                _scan_stmts_for_loop(else_body, res)
+            case StmtKind.SFor(_, iterable, body, else_body):
+                if _expr_uses_loop(iterable):
+                    res.uses_loop = True
+                # Inner loop shadows 'loop', but still check inner_set/closure conservatively
+                inner_res: _LoopScanResult = _LoopScanResult()
+                _scan_stmts_for_loop(body, inner_res)
+                if inner_res.has_inner_set:
+                    res.has_inner_set = True
+                if inner_res.has_closure:
+                    res.has_closure = True
+                _scan_stmts_for_loop(else_body, res)
+            case StmtKind.SSet(_, val):
+                if _expr_uses_loop(val):
+                    res.uses_loop = True
+                res.has_inner_set = True
+            case StmtKind.SSetAttr(_, _, val):
+                if _expr_uses_loop(val):
+                    res.uses_loop = True
+            case StmtKind.SInclude(tpl_expr, with_context, _):
+                if _expr_uses_loop(tpl_expr):
+                    res.uses_loop = True
+                if with_context:
+                    res.uses_loop = True
+                res.has_closure = True
+            case StmtKind.SExtends(_):
+                pass
+            case StmtKind.SBlock(_, body):
+                _scan_stmts_for_loop(body, res)
+            case StmtKind.SMacro(_, _, _):
+                res.uses_loop = True
+                res.has_inner_set = True
+                res.has_closure = True
+            case StmtKind.SImport(_, _) | StmtKind.SFromImport(_, _):
+                res.has_inner_set = True
+            case StmtKind.SCallBlock(_, args, _, body):
+                if _args_use_loop(args):
+                    res.uses_loop = True
+                _scan_stmts_for_loop(body, res)
+                res.uses_loop = True
+                res.has_closure = True
+            case StmtKind.SWith(bindings, body):
+                wi: int = 0
+                while wi < len(bindings):
+                    if _expr_uses_loop(bindings[wi].value):
+                        res.uses_loop = True
+                    wi = wi + 1
+                _scan_stmts_for_loop(body, res)
+            case StmtKind.SFilterBlock(_, args, body):
+                if _args_use_loop(args):
+                    res.uses_loop = True
+                _scan_stmts_for_loop(body, res)
+            case StmtKind.SComponent(tpl_expr, props, slots):
+                if _expr_uses_loop(tpl_expr) or _args_use_loop(props):
+                    res.uses_loop = True
+                si: int = 0
+                while si < len(slots):
+                    _scan_stmts_for_loop(slots[si].body, res)
+                    si = si + 1
+                res.uses_loop = True
+                res.has_closure = True
+        i = i + 1
+
+def _annotate_stmts(stmts: list[Stmt]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Stmt = stmts[i]
+        match st.kind:
+            case StmtKind.SIf(branches, else_body):
+                bi: int = 0
+                while bi < len(branches):
+                    _annotate_stmts(branches[bi].body)
+                    bi = bi + 1
+                _annotate_stmts(else_body)
+            case StmtKind.SFor(_, _, body, else_body):
+                res: _LoopScanResult = _LoopScanResult()
+                _scan_stmts_for_loop(body, res)
+                st.loop_uses_meta = res.uses_loop
+                st.loop_has_inner_set = res.has_inner_set
+                st.loop_has_closure = res.has_closure
+                _annotate_stmts(body)
+                _annotate_stmts(else_body)
+            case StmtKind.SBlock(_, body):
+                _annotate_stmts(body)
+            case StmtKind.SMacro(_, _, body):
+                _annotate_stmts(body)
+            case StmtKind.SCallBlock(_, _, _, body):
+                _annotate_stmts(body)
+            case StmtKind.SWith(_, body):
+                _annotate_stmts(body)
+            case StmtKind.SFilterBlock(_, _, body):
+                _annotate_stmts(body)
+            case StmtKind.SComponent(_, _, slots):
+                si: int = 0
+                while si < len(slots):
+                    _annotate_stmts(slots[si].body)
+                    si = si + 1
+            case _:
+                pass
+        i = i + 1
+
+def _check_static_html_text_safe(stmts: list[Stmt], tracker: HtmlContextTracker) -> bool:
+    i: int = 0
+    while i < len(stmts):
+        st: Stmt = stmts[i]
+        match st.kind:
+            case StmtKind.SText(txt):
+                tracker.advance_text(txt)
+                if tracker.state == ST_UNKNOWN:
+                    return False
+            case StmtKind.SOutput(_):
+                if tracker.state != ST_DATA:
+                    return False
+                st.static_out_ctx = ST_DATA
+            case StmtKind.SIf(branches, else_body):
+                base: HtmlContextTracker = tracker.clone()
+                bi: int = 0
+                while bi < len(branches):
+                    br_tr: HtmlContextTracker = base.clone()
+                    if not _check_static_html_text_safe(branches[bi].body, br_tr):
+                        return False
+                    if not br_tr.same_state(base):
+                        return False
+                    bi = bi + 1
+                if len(else_body) > 0:
+                    el_tr: HtmlContextTracker = base.clone()
+                    if not _check_static_html_text_safe(else_body, el_tr):
+                        return False
+                    if not el_tr.same_state(base):
+                        return False
+            case StmtKind.SFor(_, _, body, else_body):
+                base_f: HtmlContextTracker = tracker.clone()
+                body_tr: HtmlContextTracker = base_f.clone()
+                if not _check_static_html_text_safe(body, body_tr):
+                    return False
+                if not body_tr.same_state(base_f):
+                    return False
+                if len(else_body) > 0:
+                    el_f: HtmlContextTracker = base_f.clone()
+                    if not _check_static_html_text_safe(else_body, el_f):
+                        return False
+                    if not el_f.same_state(base_f):
+                        return False
+            case StmtKind.SWith(_, body):
+                base_w: HtmlContextTracker = tracker.clone()
+                w_tr: HtmlContextTracker = base_w.clone()
+                if not _check_static_html_text_safe(body, w_tr):
+                    return False
+                if not w_tr.same_state(base_w):
+                    return False
+            case StmtKind.SSet(_, _) | StmtKind.SSetAttr(_, _, _) | StmtKind.SExtends(_):
+                pass
+            case _:
+                return False
+        i = i + 1
+    return True
+
+def annotate_ast_hints(ast: TemplateAst) -> None:
+    _annotate_stmts(ast.body)
+    if not ast.has_extends:
+        tr: HtmlContextTracker = HtmlContextTracker()
+        if _check_static_html_text_safe(ast.body, tr) and tr.state == ST_DATA:
+            ast.static_html_balanced = True

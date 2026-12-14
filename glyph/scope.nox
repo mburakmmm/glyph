@@ -44,6 +44,11 @@ class RenderScope:
         if len(self.frames) > 1:
             _popped: OrderedDict[str, Value] = self.frames.pop()
 
+    def set_top_unchecked(self: RenderScope, name: str, val: Value) -> None:
+        idx: int = len(self.frames) - 1
+        top: OrderedDict[str, Value] = self.frames[idx]
+        top.set(name, val)
+
     # Writes only to the innermost active frame (never mutates parent scopes).
     def set_local(self: RenderScope, name: str, val: Value, span: SourceSpan) -> None:
         if is_forbidden_key(name):
@@ -96,3 +101,11 @@ def make_loop_metadata(index0: int, total_len: int) -> Value:
     m.set("revindex", Value.VInt(total_len - index0))
     m.set("revindex0", Value.VInt(total_len - 1 - index0))
     return Value.VMap(m)
+
+def update_loop_metadata(m: OrderedDict[str, Value], index0: int, total_len: int) -> None:
+    m.set("index", Value.VInt(index0 + 1))
+    m.set("index0", Value.VInt(index0))
+    m.set("first", Value.VBool(index0 == 0))
+    m.set("last", Value.VBool(index0 == total_len - 1))
+    m.set("revindex", Value.VInt(total_len - index0))
+    m.set("revindex0", Value.VInt(total_len - 1 - index0))

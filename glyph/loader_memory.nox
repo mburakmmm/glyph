@@ -8,26 +8,32 @@ from glyph.loader import SourceRecord, Loader, compute_fingerprint, validate_log
 class MemoryLoader:
     templates: OrderedDict[str, SourceRecord]
     default_trust: TrustTier
+    ver_box: list[int]
 
     def __init__(self: MemoryLoader) -> None:
         m: OrderedDict[str, SourceRecord] = OrderedDict[str, SourceRecord]()
         self.templates = m
         self.default_trust = TrustTier.Trusted
+        vb: list[int] = [1]
+        self.ver_box = vb
 
     def set_trust_tier(self: MemoryLoader, tier: TrustTier) -> None:
         self.default_trust = tier
+        self.ver_box[0] = self.ver_box[0] + 1
 
     def put(self: MemoryLoader, logical_name: str, content: str) -> None:
         safe_name: str = validate_logical_template_name(logical_name)
         fp: str = compute_fingerprint(content)
         rec: SourceRecord = SourceRecord(safe_name, content, "memory://" + safe_name, fp, self.default_trust)
         self.templates.set(safe_name, rec)
+        self.ver_box[0] = self.ver_box[0] + 1
 
     def put_with_trust(self: MemoryLoader, logical_name: str, content: str, trust: TrustTier) -> None:
         safe_name: str = validate_logical_template_name(logical_name)
         fp: str = compute_fingerprint(content)
         rec: SourceRecord = SourceRecord(safe_name, content, "memory://" + safe_name, fp, trust)
         self.templates.set(safe_name, rec)
+        self.ver_box[0] = self.ver_box[0] + 1
 
     def has(self: MemoryLoader, logical_name: str) -> bool:
         return self.templates.contains(logical_name)
@@ -46,6 +52,7 @@ class MemoryLoader:
 
     def as_loader(self: MemoryLoader) -> Loader:
         tpls: OrderedDict[str, SourceRecord] = self.templates
+        vbox: list[int] = self.ver_box
         def _load(name: str) -> SourceRecord:
             safe_name: str = validate_logical_template_name(name)
             if not tpls.contains(safe_name):
@@ -56,4 +63,9 @@ class MemoryLoader:
                     "verify template name in MemoryLoader"
                 )
             return tpls.get(safe_name)
-        return Loader("memory", _load)
+        def _ver() -> int:
+            return vbox[0]
+        ldr: Loader = Loader("memory", _load)
+        ldr.has_version = True
+        ldr.version_fn = _ver
+        return ldr

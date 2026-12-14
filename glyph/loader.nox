@@ -51,42 +51,64 @@ def _has_percent_escape_hazard(lower_name: str) -> bool:
 # Validates logical template names before any loader lookup or filesystem join.
 # Rejects NUL bytes, leading slashes, backslashes, Windows drives, UNC prefixes, '.', '..', and encoded traversal.
 def validate_logical_template_name(name: str) -> str:
-    sp: SourceSpan = empty_span(redact_logical_name(name))
     blen: int = nox.strings.byte_len(name)
     if blen == 0:
-        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "template name must not be empty", sp, "provide a relative logical template name")
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "template name must not be empty", empty_span(redact_logical_name(name)), "provide a relative logical template name")
     b0: int = nox.strings.byte_at(name, 0)
     if b0 == 47 or b0 == 92:
-        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "absolute or UNC template paths are forbidden", sp, "use a relative logical template name")
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "absolute or UNC template paths are forbidden", empty_span(redact_logical_name(name)), "use a relative logical template name")
     if nox.strings.index_of_byte(name, 0, 0) >= 0:
-        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "NUL byte in template path is forbidden", sp, "remove NUL bytes")
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "NUL byte in template path is forbidden", empty_span(redact_logical_name(name)), "remove NUL bytes")
     if nox.strings.index_of_byte(name, 92, 0) >= 0:
-        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "backslash separator in template path is forbidden", sp, "use forward slashes '/'")
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "backslash separator in template path is forbidden", empty_span(redact_logical_name(name)), "use forward slashes '/'")
     if nox.strings.index_of_byte(name, 58, 0) >= 0:
-        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "drive or scheme colon ':' in template path is forbidden", sp, "use a relative logical template name")
-    lower_name: str = nox.strings.lower(name)
-    if _has_percent_escape_hazard(lower_name):
-        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "percent-encoded traversal sequence is forbidden", sp, "use plain relative paths")
-    segs: list[str] = nox.strings.split(name, "/")
-    si: int = 0
-    while si < len(segs):
-        seg: str = segs[si]
-        if seg == "" or seg == "." or seg == "..":
-            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "invalid or traversal segment in template path", sp, "avoid '.', '..', empty segments, and trailing slashes")
-        si = si + 1
+        raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "drive or scheme colon ':' in template path is forbidden", empty_span(redact_logical_name(name)), "use a relative logical template name")
+    if nox.strings.index_of_byte(name, 37, 0) >= 0:
+        lower_name: str = nox.strings.lower(name)
+        if _has_percent_escape_hazard(lower_name):
+            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "percent-encoded traversal sequence is forbidden", empty_span(redact_logical_name(name)), "use plain relative paths")
+    seg_start: int = 0
+    while seg_start <= blen:
+        slash: int = nox.strings.index_of_byte(name, 47, seg_start)
+        seg_end: int = blen
+        if slash >= 0:
+            seg_end = slash
+        seg_len: int = seg_end - seg_start
+        if seg_len == 0:
+            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "invalid or traversal segment in template path", empty_span(redact_logical_name(name)), "avoid '.', '..', empty segments, and trailing slashes")
+        if seg_len == 1 and nox.strings.byte_at(name, seg_start) == 46:
+            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "invalid or traversal segment in template path", empty_span(redact_logical_name(name)), "avoid '.', '..', empty segments, and trailing slashes")
+        if seg_len == 2 and nox.strings.byte_at(name, seg_start) == 46 and nox.strings.byte_at(name, seg_start + 1) == 46:
+            raise GlyphLoadError(GLYPH_LOADER_OUTSIDE_ROOT, "invalid or traversal segment in template path", empty_span(redact_logical_name(name)), "avoid '.', '..', empty segments, and trailing slashes")
+        if slash < 0:
+            break
+        seg_start = slash + 1
     return name
+
+def _default_loader_version() -> int:
+    return -1
 
 class Loader:
     kind_name: str
     load_fn: (str) -> SourceRecord
+    has_version: bool
+    version_fn: () -> int
 
     def __init__(self: Loader, kind_name: str, load_fn: (str) -> SourceRecord) -> None:
         self.kind_name = kind_name
         self.load_fn = load_fn
+        self.has_version = False
+        self.version_fn = _default_loader_version
 
     def load(self: Loader, logical_name: str) -> SourceRecord:
         fn: (str) -> SourceRecord = self.load_fn
         return fn(logical_name)
+
+    def current_version(self: Loader) -> int:
+        if not self.has_version:
+            return -1
+        vfn: () -> int = self.version_fn
+        return vfn()
 
 # Tries loaders in order. Only falls back on GLYPH_LOADER_NOT_FOUND; security/outside-root errors abort immediately.
 class ChoiceLoader:

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-14
+
+### Changed (Phase 14 Performance Optimizations)
+- **Loop Frame Reuse & Lazy `loop` Metadata (`glyph/ast.nox`, `glyph/validate.nox`, `glyph/scope.nox`, `glyph/runtime.nox`):** Added compile-time `annotate_ast_hints` to skip unused `loop` metadata allocations and reuse a single scope frame when a `{% for %}` loop has no inner `{% set %}` (`loop_10` **~2.9x faster**, `loop_1k` **~3.0x faster**, `loop_10k` **~3.9x faster** at `3.90–4.03 ms`).
+- **True `O(n)` Non-Streaming `GlyphWriter` (`glyph/writer.nox`, `glyph/environment.nox`):** Accumulated 512-chunk batches in `completed_batches` for a single final `nox.strings.join` in `to_string()` instead of repeated compaction copies, and removed redundant `writer.close()` calls.
+- **Compile-Time Static HTML Context & Fast Scanner (`glyph/validate.nox`, `glyph/safety.nox`, `glyph/runtime.nox`):** Added `HtmlContextTracker` `index_of_byte('<')` / `byte_slice` fast scanning and compile-time `static_html_balanced` proving for `HtmlText`-only templates (`small_warm_render_ns` **~1.33x faster** at `1.62–1.77 µs`), plus single-pass escaping after the first special byte in `escape_html_with_span` (`heavy_html_escape_ns` **~1.48x faster**).
+- **Pre-Resolved Inheritance, Static `include`/`import`, and In-Place `_exec_block` (`glyph/runtime.nox`, `glyph/environment.nox`):** Cached resolved `InheritanceChain`, static `include`/`import` templates, and pure `MacroTable` modules on `Template` with cycle-safe pre-resolution and isolated cache metrics (`inherit_3` **~2.0x faster**, `inherit_10` **~2.3x faster**, `include_macro` **~1.48x faster**).
+- **`O(1)` Versioned `MemoryLoader` Cache Hits & Zero-Alloc Path Validation (`glyph/loader.nox`, `glyph/loader_memory.nox`, `glyph/cache.nox`, `glyph/environment.nox`):** Added monotonic `MemoryLoader` versioning, `Environment.policy_suffix()` caching (`cache_warm_hit_ns` **~4.3x faster** at `166–171 ns`), and zero-split `/` segment checks in `validate_logical_template_name`.
+
 ## [1.3.0] - 2026-12-14
 
 ### Added

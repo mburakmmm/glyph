@@ -66,19 +66,29 @@ enum StmtKind:
 class Stmt:
     kind: StmtKind
     span: SourceSpan
+    loop_uses_meta: bool
+    loop_has_inner_set: bool
+    loop_has_closure: bool
+    static_out_ctx: int
 
     def __init__(self: Stmt, kind: StmtKind, span: SourceSpan) -> None:
         self.kind = kind
         self.span = span
+        self.loop_uses_meta = True
+        self.loop_has_inner_set = True
+        self.loop_has_closure = True
+        self.static_out_ctx = -1
 
 class TemplateAst:
     logical_name: str
     body: list[Stmt]
     has_extends: bool
     extends_target: str
+    static_html_balanced: bool
 
     def __init__(self: TemplateAst, logical_name: str, body: list[Stmt], has_extends: bool, extends_target: str) -> None:
         self.logical_name = logical_name
         self.body = body
         self.has_extends = has_extends
         self.extends_target = extends_target
+        self.static_html_balanced = False

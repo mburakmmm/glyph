@@ -81,23 +81,35 @@ def escape_html_with_span(s: str, span: SourceSpan) -> str:
 
     parts: list[str] = []
     seg_start: int = 0
-    while hit >= 0:
-        if hit > seg_start:
-            parts.append(nox.strings.byte_slice(s, seg_start, hit))
-        b0: int = nox.strings.byte_at(s, hit)
-        match b0:
-            case 38:
-                parts.append("&amp;")
-            case 60:
-                parts.append("&lt;")
-            case 62:
-                parts.append("&gt;")
-            case 34:
-                parts.append("&quot;")
-            case _:
-                parts.append("&#39;")
-        seg_start = hit + 1
-        hit = nox.strings.index_of_any_byte(s, "&<>\"'", seg_start)
+    i: int = hit
+    while i < blen:
+        b0: int = nox.strings.byte_at(s, i)
+        if b0 == 38:
+            if i > seg_start:
+                parts.append(nox.strings.byte_slice(s, seg_start, i))
+            parts.append("&amp;")
+            seg_start = i + 1
+        elif b0 == 60:
+            if i > seg_start:
+                parts.append(nox.strings.byte_slice(s, seg_start, i))
+            parts.append("&lt;")
+            seg_start = i + 1
+        elif b0 == 62:
+            if i > seg_start:
+                parts.append(nox.strings.byte_slice(s, seg_start, i))
+            parts.append("&gt;")
+            seg_start = i + 1
+        elif b0 == 34:
+            if i > seg_start:
+                parts.append(nox.strings.byte_slice(s, seg_start, i))
+            parts.append("&quot;")
+            seg_start = i + 1
+        elif b0 == 39:
+            if i > seg_start:
+                parts.append(nox.strings.byte_slice(s, seg_start, i))
+            parts.append("&#39;")
+            seg_start = i + 1
+        i = i + 1
     if seg_start < blen:
         parts.append(nox.strings.byte_slice(s, seg_start, blen))
     return nox.strings.join(parts, "")
@@ -389,14 +401,18 @@ class HtmlContextTracker:
         blen: int = nox.strings.byte_len(text)
         i: int = 0
         while i < blen and self.state != ST_UNKNOWN:
-            b: int = nox.strings.byte_at(text, i)
             if self.state == ST_DATA:
-                if b == 60:
-                    self.state = ST_TAG_OPEN
-                    self.cur_tag = ""
-                    self.cur_attr = ""
-                    self.attr_prefix = ""
-            elif self.state == ST_TAG_OPEN:
+                lt: int = nox.strings.index_of_byte(text, 60, i)
+                if lt < 0:
+                    return
+                self.state = ST_TAG_OPEN
+                self.cur_tag = ""
+                self.cur_attr = ""
+                self.attr_prefix = ""
+                i = lt + 1
+                continue
+            b: int = nox.strings.byte_at(text, i)
+            if self.state == ST_TAG_OPEN:
                 if b == 33:
                     if i + 2 < blen and nox.strings.byte_at(text, i + 1) == 45 and nox.strings.byte_at(text, i + 2) == 45:
                         self.state = ST_COMMENT
@@ -436,8 +452,18 @@ class HtmlContextTracker:
                 elif b == 47:
                     self.state = ST_BEFORE_ATTR_NAME
                 elif _is_name_char(b):
+                    start_t: int = i
+                    end_t: int = i + 1
+                    while end_t < blen and _is_name_char(nox.strings.byte_at(text, end_t)):
+                        end_t = end_t + 1
                     if len(self.cur_tag) < 32:
-                        self.cur_tag = self.cur_tag + nox.strings.lower(nox.strings.char_from_byte(b))
+                        rem_t: int = 32 - len(self.cur_tag)
+                        take_t: int = end_t - start_t
+                        if take_t > rem_t:
+                            take_t = rem_t
+                        self.cur_tag = self.cur_tag + nox.strings.lower(nox.strings.byte_slice(text, start_t, start_t + take_t))
+                    i = end_t
+                    continue
                 else:
                     self.state = ST_UNKNOWN
             elif self.state == ST_BEFORE_ATTR_NAME:
@@ -446,9 +472,18 @@ class HtmlContextTracker:
                 elif b == 62:
                     self._enter_tag_body_end()
                 elif _is_name_char(b):
+                    start_a0: int = i
+                    end_a0: int = i + 1
+                    while end_a0 < blen and _is_name_char(nox.strings.byte_at(text, end_a0)):
+                        end_a0 = end_a0 + 1
+                    take_a0: int = end_a0 - start_a0
+                    if take_a0 > 64:
+                        take_a0 = 64
                     self.state = ST_ATTR_NAME
-                    self.cur_attr = nox.strings.lower(nox.strings.char_from_byte(b))
+                    self.cur_attr = nox.strings.lower(nox.strings.byte_slice(text, start_a0, start_a0 + take_a0))
                     self.attr_prefix = ""
+                    i = end_a0
+                    continue
                 else:
                     self.state = ST_UNKNOWN
             elif self.state == ST_ATTR_NAME:
@@ -461,8 +496,18 @@ class HtmlContextTracker:
                 elif b == 47:
                     self.state = ST_BEFORE_ATTR_NAME
                 elif _is_name_char(b):
+                    start_a: int = i
+                    end_a: int = i + 1
+                    while end_a < blen and _is_name_char(nox.strings.byte_at(text, end_a)):
+                        end_a = end_a + 1
                     if len(self.cur_attr) < 64:
-                        self.cur_attr = self.cur_attr + nox.strings.lower(nox.strings.char_from_byte(b))
+                        rem_a: int = 64 - len(self.cur_attr)
+                        take_a: int = end_a - start_a
+                        if take_a > rem_a:
+                            take_a = rem_a
+                        self.cur_attr = self.cur_attr + nox.strings.lower(nox.strings.byte_slice(text, start_a, start_a + take_a))
+                    i = end_a
+                    continue
                 else:
                     self.state = ST_UNKNOWN
             elif self.state == ST_AFTER_ATTR_NAME:
@@ -475,9 +520,18 @@ class HtmlContextTracker:
                 elif b == 47:
                     self.state = ST_BEFORE_ATTR_NAME
                 elif _is_name_char(b):
+                    start_a2: int = i
+                    end_a2: int = i + 1
+                    while end_a2 < blen and _is_name_char(nox.strings.byte_at(text, end_a2)):
+                        end_a2 = end_a2 + 1
+                    take_a2: int = end_a2 - start_a2
+                    if take_a2 > 64:
+                        take_a2 = 64
                     self.state = ST_ATTR_NAME
-                    self.cur_attr = nox.strings.lower(nox.strings.char_from_byte(b))
+                    self.cur_attr = nox.strings.lower(nox.strings.byte_slice(text, start_a2, start_a2 + take_a2))
                     self.attr_prefix = ""
+                    i = end_a2
+                    continue
                 else:
                     self.state = ST_UNKNOWN
             elif self.state == ST_BEFORE_ATTR_VALUE:
@@ -494,19 +548,51 @@ class HtmlContextTracker:
                 else:
                     self.state = ST_ATTR_VAL_UNQUOTED
             elif self.state == ST_ATTR_VAL_DQ:
-                if b == 34:
+                q_dq: int = nox.strings.index_of_byte(text, 34, i)
+                end_dq: int = blen
+                if q_dq >= 0:
+                    end_dq = q_dq
+                if len(self.attr_prefix) < 128 and end_dq > i:
+                    rem_dq: int = 128 - len(self.attr_prefix)
+                    scan_dq: int = i
+                    while scan_dq < end_dq and rem_dq > 0:
+                        if nox.strings.byte_at(text, scan_dq) < 128:
+                            rem_dq = rem_dq - 1
+                            scan_dq = scan_dq + 1
+                        else:
+                            scan_dq = scan_dq + 1
+                    if scan_dq > i:
+                        self.attr_prefix = self.attr_prefix + nox.strings.byte_slice(text, i, scan_dq)
+                if q_dq >= 0:
                     self.state = ST_BEFORE_ATTR_NAME
                     self.cur_attr = ""
                     self.attr_prefix = ""
-                elif len(self.attr_prefix) < 128 and b < 128:
-                    self.attr_prefix = self.attr_prefix + nox.strings.char_from_byte(b)
+                    i = q_dq + 1
+                    continue
+                return
             elif self.state == ST_ATTR_VAL_SQ:
-                if b == 39:
+                q_sq: int = nox.strings.index_of_byte(text, 39, i)
+                end_sq: int = blen
+                if q_sq >= 0:
+                    end_sq = q_sq
+                if len(self.attr_prefix) < 128 and end_sq > i:
+                    rem_sq: int = 128 - len(self.attr_prefix)
+                    scan_sq: int = i
+                    while scan_sq < end_sq and rem_sq > 0:
+                        if nox.strings.byte_at(text, scan_sq) < 128:
+                            rem_sq = rem_sq - 1
+                            scan_sq = scan_sq + 1
+                        else:
+                            scan_sq = scan_sq + 1
+                    if scan_sq > i:
+                        self.attr_prefix = self.attr_prefix + nox.strings.byte_slice(text, i, scan_sq)
+                if q_sq >= 0:
                     self.state = ST_BEFORE_ATTR_NAME
                     self.cur_attr = ""
                     self.attr_prefix = ""
-                elif len(self.attr_prefix) < 128 and b < 128:
-                    self.attr_prefix = self.attr_prefix + nox.strings.char_from_byte(b)
+                    i = q_sq + 1
+                    continue
+                return
             elif self.state == ST_ATTR_VAL_UNQUOTED:
                 if _is_ascii_ws(b):
                     self.state = ST_BEFORE_ATTR_NAME

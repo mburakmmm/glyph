@@ -48,6 +48,33 @@ def _bool_tag(b: bool) -> str:
 def build_parse_cache_key(origin_id: str, fingerprint: str) -> str:
     return origin_id + "|" + fingerprint + "|" + glyph.version.version()
 
+def build_policy_suffix(
+    opts: EnvironmentOptions,
+    filters_gen: int,
+    tests_gen: int,
+    functions_gen: int,
+    catalog_version: int = 1
+) -> str:
+    return (
+        "|" + _mode_tag(opts.output_mode)
+        + "|ae=" + _bool_tag(opts.autoescape)
+        + "|sf=" + _bool_tag(opts.allow_safe_filter)
+        + "|di=" + _bool_tag(opts.allow_dynamic_include)
+        + "|rg=" + str(filters_gen) + ":" + str(tests_gen) + ":" + str(functions_gen)
+        + "|cat=" + str(catalog_version)
+        + "|loc=" + opts.default_locale
+        + "|cf=" + _bool_tag(opts.enable_constant_folding)
+        + "|v=" + glyph.version.version()
+    )
+
+def build_compile_cache_key_with_suffix(
+    origin_id: str,
+    fingerprint: str,
+    effective_trust: TrustTier,
+    policy_suffix: str
+) -> str:
+    return origin_id + "|" + fingerprint + "|tr=" + _trust_tag(effective_trust) + policy_suffix
+
 def build_compile_cache_key(
     origin_id: str,
     fingerprint: str,
@@ -104,11 +131,13 @@ class CompileCacheEntry:
     template: Template
     deps: list[DepFingerprint]
     source_bytes: int
+    loader_version: int
 
     def __init__(self: CompileCacheEntry, template: Template, deps: list[DepFingerprint], source_bytes: int) -> None:
         self.template = template
         self.deps = deps
         self.source_bytes = source_bytes
+        self.loader_version = -1
 
 class CompileCache:
     entries: LRUCache[str, CompileCacheEntry]

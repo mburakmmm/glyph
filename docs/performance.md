@@ -15,37 +15,38 @@ noxc check benchmarks/bench_suite.nox
 noxc run benchmarks/bench_suite.nox
 ```
 
-Recorded baseline run conditions (`v1.3.0`):
+Recorded baseline run conditions (`v1.3.1`, Phase 14 Optimizations):
 - **Compiler:** `noxc 2.9.11` (default LLVM AOT backend, with `-falign-loops=32`, loop-region borrowed locals, 16 KiB small-object slabs, stable list handles, `nox.strings` SIMD byte scanning, and `nox.json.pos_*` zero-node cursor traversal)
 - **Host OS:** Windows x86_64 (`noxc run benchmarks/bench_suite.nox`, 3 independent rounds)
 - **Baseline Comparison:** Stdlib `nox.template.render_blocks` (`{{ var }}` scalar/loop substitution without AST, filters, expressions, contextual HTML/URL escaping, inheritance, or `ResourceBudget` tracking)
 
 ---
 
-## 2. Measured Results (3 Independent Rounds, `noxc 2.9.11`)
+## 2. Measured Results (3 Independent Rounds, `noxc 2.9.11` + Phase 14)
 
-| Scenario | Round 1 | Round 2 | Round 3 | Notes |
+| Scenario | Round 1 | Round 2 | Round 3 | vs Pre-Phase-14 |
 |---|---:|---:|---:|---|
-| Small template cold compile (`5` vars) | `12,920 ns` | `5,602 ns` | `5,522 ns` | Lex + Pratt parse + validate |
-| Small template warm render (`5` vars) | `3,472 ns` | `2,193 ns` | `2,176 ns` | Full AST interp + HTML context escape + `ResourceBudget` |
-| Baseline `nox.template.render_blocks` (`5` vars) | `1,676 ns` | `1,082 ns` | `1,082 ns` | Flat placeholder replacement only |
-| Loop `10` items | `14,180 ns` | `13,659 ns` | `13,694 ns` | Typed `Value` iteration + `GlyphWriter` |
-| Loop `1,000` items | `1,836,100 ns` | `1,886,900 ns` | `1,241,800 ns` | ~1.24–1.89 ms (`nox.template` 1k: `256–287 µs`) |
-| Loop `10,000` items (`248,899` bytes) | `16,513,200 ns` | `16,920,200 ns` | `15,292,500 ns` | ~15.3–16.9 ms (linear `O(n)` chunked writer) |
-| `3`-level `extends` inheritance (warm) | `7,283 ns` | `7,142 ns` | `7,395 ns` | Base -> nested layout -> leaf |
-| `10`-level `extends` + `super()` chain (warm) | `23,936 ns` | `18,539 ns` | `18,733 ns` | Deep `super()` dispatch |
-| Nested `include` + `macro` (`{% from ... %}`) | `7,881 ns` | `7,882 ns` | `7,539 ns` | Isolated macro scope + `with context` |
-| Heavy HTML escape (`400 x <a&"'>`) | `50,486 ns` | `50,282 ns` | `52,176 ns` | SIMD `index_of_any_byte` + `byte_slice` escaping of 2,400 unsafe chars |
-| Same heavy payload in `OutputMode.Text` | `941 ns` | `883 ns` | `886 ns` | Clean pass-through (`~33%` faster vs `2.2.38`) |
-| `CompileCache` cold (`3`-level `p3.html`) | `49,100 ns` | `27,000 ns` | `49,900 ns` | Full loader + dependency fingerprint graph |
-| `CompileCache` warm hit (`p3.html`) | `759 ns` | `724 ns` | `719 ns` | **~37–69x faster** than cold load+compile |
-| Streaming `GlyphWriter` (`1 KB` batch) | `500 ns` | `500 ns` | `600 ns` | Buffered chunk path |
-| Streaming `GlyphWriter` (`1 MB` / `16 x 64 KB`, no-op sink) | `6,600 ns` | `900 ns` | `1,200 ns` | `1,048,576` bytes flushed via single-chunk fast path |
+| Small template cold compile (`5` vars) | `11,392 ns` | `7,058 ns` | `7,492 ns` | Lex + Pratt parse + static hints |
+| Small template warm render (`5` vars) | `1,768 ns` | `1,622 ns` | `1,631 ns` | **~1.33x faster** (`2,160 ns` → `~1.63 µs`) |
+| Baseline `nox.template.render_blocks` (`5` vars) | `1,124 ns` | `1,079 ns` | `1,170 ns` | Flat placeholder replacement only |
+| Loop `10` items | `5,857 ns` | `4,633 ns` | `4,610 ns` | **~2.9x faster** (`13.45 µs` → `~4.62 µs`) |
+| Loop `1,000` items | `445,700 ns` | `406,500 ns` | `424,600 ns` | **~3.0x faster** (`1.25 ms` → `~415 µs`; `nox.template`: `265–291 µs`) |
+| Loop `10,000` items (`248,899` bytes) | `6,053,600 ns` | `3,902,300 ns` | `4,030,600 ns` | **~3.9x faster** (`15.63 ms` → `~3.97 ms`, linear `O(n)`) |
+| `3`-level `extends` inheritance (warm) | `3,701 ns` | `3,579 ns` | `3,575 ns` | **~2.0x faster** (`7,225 ns` → `~3.58 µs`) |
+| `10`-level `extends` + `super()` chain (warm) | `8,169 ns` | `8,102 ns` | `8,002 ns` | **~2.3x faster** (`18.72 µs` → `~8.09 µs`) |
+| Nested `include` + `macro` (`{% from ... %}`) | `5,572 ns` | `5,342 ns` | `5,295 ns` | **~1.48x faster** (`7,857 ns` → `~5.32 µs`) |
+| Heavy HTML escape (`400 x <a&"'>`) | `36,134 ns` | `34,530 ns` | `34,756 ns` | **~1.48x faster** (`51.28 µs` → `~34.6 µs`) |
+| Same heavy payload in `OutputMode.Text` | `1,019 ns` | `969 ns` | `977 ns` | Clean pass-through |
+| `CompileCache` cold (`3`-level `p3.html`) | `42,300 ns` | `46,500 ns` | `35,400 ns` | Full loader + dependency fingerprint + pre-chain |
+| `CompileCache` warm hit (`p3.html`) | `171 ns` | `166 ns` | `167 ns` | **~4.3x faster** (`717 ns` → `~167 ns`, **~212–280x** vs cold) |
+| Streaming `GlyphWriter` (`1 KB` batch) | `5,400 ns` | `500 ns` | `600 ns` | Buffered chunk path |
+| Streaming `GlyphWriter` (`1 MB` / `16 x 64 KB`, no-op sink) | `3,700 ns` | `1,000 ns` | `1,100 ns` | `1,048,576` bytes flushed via single-chunk fast path |
 
 ---
 
 ## 3. Key Architectural Properties Verified
 
-1. **O(n) Writer Scaling (No Quadratic Concatenation):** `GlyphWriter` appends slices into `chunks` and joins once at batch threshold (`DEFAULT_STREAM_FLUSH_BYTES = 8192`) or `.close()`, keeping `10,000`-row rendering linear (`~17.6–20.8 ms` total, also asserted under `<10s` in `tests/concurrency/concurrency_and_stress_test.nox`).
-2. **Zero-Allocation Clean HTML Path:** `escape_html` scans UTF-8 bytes without allocating when no HTML special characters are present (`1.5 µs` in Text mode vs `39.8 µs` on dense XSS payloads).
-3. **Cache Isolation Without Bypass:** Warm cache hits (`~734 ns`) still key on `origin_id`, `fingerprint`, `OutputMode`, `autoescape`, `TrustTier`, `allow_safe`, registry generations, `catalog.version`, `locale`, and `GLYPH_VERSION`.
+1. **True O(n) Writer Scaling & Loop Frame Reuse:** `GlyphWriter` stores completed 512-chunk batches in `completed_batches` and joins once in `to_string()` (zero quadratic re-copying), while `validate.annotate_ast_hints` enables single-frame reuse and lazy `loop` metadata when a loop has no inner `set` or `loop` references (`10,000` rows in `~3.9–4.0 ms`).
+2. **Compile-Time Static HTML Context & Zero-Allocation Clean HTML Path:** `annotate_ast_hints` proves `HtmlText`-only balanced templates (`static_html_balanced`) at compile time to skip runtime `HtmlContextTracker` scanning while preserving `escape_html_with_span` and `TrustedMarkup` checks; `escape_html_with_span` returns clean strings with zero allocations via SIMD `index_of_any_byte`.
+3. **Pre-Resolved Inheritance/Macros & O(1) Cache Validation:** `CompileCache` caches pre-resolved `InheritanceChain`, static `include`/`import` targets, and pure `MacroTable` modules on `Template`, while `MemoryLoader` tracks a monotonic version for O(1) dependency validation on warm cache hits (`~167 ns`).
+4. **Cache Isolation Without Bypass:** Warm cache hits still key on `origin_id`, `fingerprint`, `OutputMode`, `autoescape`, `TrustTier`, `allow_safe`, registry generations, `catalog.version`, `locale`, and `GLYPH_VERSION`.

@@ -39,6 +39,7 @@ class RenderResult:
 
 class GlyphWriter:
     chunks: list[str]
+    completed_batches: list[str]
     buffered_bytes: int
     bytes_written: int
     bytes_flushed: int
@@ -54,7 +55,9 @@ class GlyphWriter:
 
     def __init__(self: GlyphWriter, tracker: BudgetTracker) -> None:
         empty_chunks: list[str] = []
+        empty_batches: list[str] = []
         self.chunks = empty_chunks
+        self.completed_batches = empty_batches
         self.buffered_bytes = 0
         self.bytes_written = 0
         self.bytes_flushed = 0
@@ -91,7 +94,10 @@ class GlyphWriter:
             self.chunks = empty_c
             self.buffered_bytes = 0
         else:
-            self.chunks = [batch]
+            self.completed_batches.append(batch)
+            empty_c2: list[str] = []
+            self.chunks = empty_c2
+            self.buffered_bytes = 0
 
     def write(self: GlyphWriter, chunk: str, span: SourceSpan) -> None:
         if self.closed:
@@ -136,11 +142,28 @@ class GlyphWriter:
             self.closed = True
 
     def to_string(self: GlyphWriter) -> str:
-        if len(self.chunks) == 0:
-            return ""
-        if len(self.chunks) == 1:
-            return self.chunks[0]
-        return nox.strings.join(self.chunks, "")
+        nb: int = len(self.completed_batches)
+        nc: int = len(self.chunks)
+        if nb == 0:
+            if nc == 0:
+                return ""
+            if nc == 1:
+                return self.chunks[0]
+            return nox.strings.join(self.chunks, "")
+        if nc == 0:
+            if nb == 1:
+                return self.completed_batches[0]
+            return nox.strings.join(self.completed_batches, "")
+        tail: str = self.chunks[0]
+        if nc > 1:
+            tail = nox.strings.join(self.chunks, "")
+        all_parts: list[str] = []
+        bi: int = 0
+        while bi < nb:
+            all_parts.append(self.completed_batches[bi])
+            bi = bi + 1
+        all_parts.append(tail)
+        return nox.strings.join(all_parts, "")
 
 def streaming_writer(
     tracker: BudgetTracker,

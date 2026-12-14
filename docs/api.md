@@ -1,6 +1,6 @@
 # Glyph Public API Reference (`docs/api.md`)
 
-> **Version:** `1.3.0` (STABLE, `noxc >= 2.9.11`)  
+> **Version:** `1.3.1` (STABLE, `noxc >= 2.9.11`)  
 > **Entry Module:** `import glyph.api`  
 > **Stability Legend (`AGENTS.md` §23):**
 > - **`Stable`**: Frozen for `v1.x` under SemVer; breaking signature or security-default changes require a MAJOR release and deprecation window.

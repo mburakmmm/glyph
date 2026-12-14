@@ -15,9 +15,9 @@ from glyph.expressions import Expr, ExprKind, UnaryOp, BinaryOp, CallArg, MapEnt
 from glyph.ast import Stmt, StmtKind, IfBranch, MacroParam, WithBinding, ComponentSlot, TemplateAst
 from glyph.validate import TemplateInfo
 from glyph.options import OutputMode, RenderOptions, TrustTier, min_trust_tier
-from glyph.scope import RenderScope, make_loop_metadata
+from glyph.scope import RenderScope, make_loop_metadata, update_loop_metadata
 from glyph.writer import GlyphWriter, RenderResult
-from glyph.safety import HtmlContextTracker, OutputContext, render_contextual_value, validate_static_text_for_mode
+from glyph.safety import HtmlContextTracker, OutputContext, render_contextual_value, validate_static_text_for_mode, escape_html_with_span
 from glyph.catalog import TranslationCatalog, default_catalog, interpolate_translation_params
 from glyph.filters_text import FilterArgValue
 from glyph.filters import FilterRegistry, apply_filter_with_context
@@ -34,6 +34,10 @@ class Template:
     info: TemplateInfo
     fingerprint: str
     trust_tier: TrustTier
+    has_pre_chain: bool
+    pre_chain: InheritanceChain
+    pre_templates: OrderedDict[str, Template]
+    pre_macro_modules: OrderedDict[str, MacroTable]
 
     def __init__(
         self: Template,
@@ -48,6 +52,12 @@ class Template:
         self.info = info
         self.fingerprint = fingerprint
         self.trust_tier = trust_tier
+        self.has_pre_chain = False
+        self.pre_chain = _empty_chain()
+        empty_pt: OrderedDict[str, Template] = OrderedDict[str, Template]()
+        empty_pm: OrderedDict[str, MacroTable] = OrderedDict[str, MacroTable]()
+        self.pre_templates = empty_pt
+        self.pre_macro_modules = empty_pm
 
 def _compare_order(a: Value, b: Value, op: BinaryOp, policy: UndefinedPolicy, span: SourceSpan) -> bool:
     cmp: int = values_compare(a, b, policy, span)
@@ -112,6 +122,8 @@ def _filters_for_trust(base: FilterRegistry, trust: TrustTier) -> FilterRegistry
     return out
 
 def _opts_with_trust(base: RenderOptions, trust: TrustTier) -> RenderOptions:
+    if trust == base.trust_tier:
+        return base
     return RenderOptions(
         base.output_mode,
         base.autoescape,
@@ -171,6 +183,9 @@ class _Evaluator:
     html_ctx: HtmlContextTracker
     catalog: TranslationCatalog
     active_slots: OrderedDict[str, Value]
+    pre_templates: OrderedDict[str, Template]
+    pre_macro_modules: OrderedDict[str, MacroTable]
+    static_html_text_fast: bool
 
     def __init__(
         self: _Evaluator,
@@ -217,6 +232,11 @@ class _Evaluator:
         self.catalog = catalog
         empty_sl: OrderedDict[str, Value] = OrderedDict[str, Value]()
         self.active_slots = empty_sl
+        empty_pt2: OrderedDict[str, Template] = OrderedDict[str, Template]()
+        empty_pm2: OrderedDict[str, MacroTable] = OrderedDict[str, MacroTable]()
+        self.pre_templates = empty_pt2
+        self.pre_macro_modules = empty_pm2
+        self.static_html_text_fast = False
 
     def _helper_ctx(self: _Evaluator) -> HelperContext:
         return HelperContext(
@@ -875,24 +895,46 @@ class _Evaluator:
             self.tracker.consume_op(st.span)
             match st.kind:
                 case StmtKind.SText(txt):
-                    validate_static_text_for_mode(txt, self.options.output_mode, st.span)
-                    self.writer.write(txt, st.span)
-                    if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
-                        self.html_ctx.advance_text(txt)
+                    if self.static_html_text_fast:
+                        self.writer.write(txt, st.span)
+                    else:
+                        validate_static_text_for_mode(txt, self.options.output_mode, st.span)
+                        self.writer.write(txt, st.span)
+                        if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
+                            self.html_ctx.advance_text(txt)
                 case StmtKind.SOutput(expr):
                     val: Value = self.eval_expr(expr)
-                    rendered: str = render_contextual_value(
-                        val,
-                        self.options.autoescape,
-                        self.options.output_mode,
-                        self.options.undefined_policy,
-                        self.options.trust_tier,
-                        self.html_ctx,
-                        st.span
-                    )
-                    self.writer.write(rendered, st.span)
+                    if self.static_html_text_fast:
+                        match val:
+                            case Value.VStr(s):
+                                self.writer.write(escape_html_with_span(s, st.span), st.span)
+                            case _:
+                                rendered_f: str = render_contextual_value(
+                                    val,
+                                    True,
+                                    OutputMode.Html,
+                                    self.options.undefined_policy,
+                                    self.options.trust_tier,
+                                    self.html_ctx,
+                                    st.span
+                                )
+                                self.writer.write(rendered_f, st.span)
+                    else:
+                        rendered: str = render_contextual_value(
+                            val,
+                            self.options.autoescape,
+                            self.options.output_mode,
+                            self.options.undefined_policy,
+                            self.options.trust_tier,
+                            self.html_ctx,
+                            st.span
+                        )
+                        self.writer.write(rendered, st.span)
                 case StmtKind.SIf(branches, else_body):
-                    if_base: HtmlContextTracker = self.html_ctx.clone()
+                    track_if: bool = (not self.static_html_text_fast) and _tracks_markup_context(self.options.output_mode, self.options.autoescape)
+                    if_base: HtmlContextTracker = self.html_ctx
+                    if track_if:
+                        if_base = self.html_ctx.clone()
                     taken: bool = False
                     bi: int = 0
                     while bi < len(branches) and not taken:
@@ -908,11 +950,11 @@ class _Evaluator:
                         self.scope.push_frame()
                         self.exec_stmts(else_body)
                         self.scope.pop_frame()
-                    if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
+                    if track_if:
                         if not self.html_ctx.same_state(if_base):
                             self.html_ctx.mark_unknown()
                 case StmtKind.SFor(targets, iterable, body, else_body):
-                    self._exec_for(targets, iterable, body, else_body, st.span)
+                    self._exec_for(targets, iterable, body, else_body, st.loop_uses_meta, st.loop_has_inner_set, st.loop_has_closure, st.span)
                 case StmtKind.SSet(target, val_expr):
                     sval: Value = self.eval_expr(val_expr)
                     self.scope.set_local(target, sval, st.span)
@@ -945,37 +987,36 @@ class _Evaluator:
         if self.has_chain and self.chain.has_block(bname):
             ver: BlockVersion = self.chain.get_block_at(bname, 0, span)
             blk_trust: TrustTier = min_trust_tier(self.options.trust_tier, ver.trust_tier)
-            blk_opts: RenderOptions = _opts_with_trust(self.options, blk_trust)
-            blk_filters: FilterRegistry = _filters_for_trust(self.filters, blk_trust)
-            blk_ev: _Evaluator = _Evaluator(
-                self.scope,
-                self.tracker,
-                self.writer,
-                blk_filters,
-                self.tests,
-                self.functions,
-                blk_opts,
-                self.active_templates,
-                self.allow_dynamic_include,
-                self.has_resolver,
-                self.resolve_fn,
-                self.macros,
-                True,
-                self.chain,
-                bname,
-                0,
-                self.has_caller,
-                self.active_caller,
-                self.html_ctx,
-                self.catalog
-            )
+            prev_filters: FilterRegistry = self.filters
+            prev_opts: RenderOptions = self.options
+            prev_bname: str = self.cur_block_name
+            prev_bidx: int = self.cur_block_idx
+            self.filters = _filters_for_trust(prev_filters, blk_trust)
+            self.options = _opts_with_trust(prev_opts, blk_trust)
+            self.cur_block_name = bname
+            self.cur_block_idx = 0
             self.scope.push_frame()
-            blk_ev.active_slots = self.active_slots
-            blk_ev.exec_stmts(ver.body)
+            try:
+                self.exec_stmts(ver.body)
+            except Exception as err:
+                self.scope.pop_frame()
+                self.filters = prev_filters
+                self.options = prev_opts
+                self.cur_block_name = prev_bname
+                self.cur_block_idx = prev_bidx
+                raise err
             self.scope.pop_frame()
+            self.filters = prev_filters
+            self.options = prev_opts
+            self.cur_block_name = prev_bname
+            self.cur_block_idx = prev_bidx
         else:
             self.scope.push_frame()
-            self.exec_stmts(default_body)
+            try:
+                self.exec_stmts(default_body)
+            except Exception as err2:
+                self.scope.pop_frame()
+                raise err2
             self.scope.pop_frame()
         if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
             if not self.html_ctx.same_state(blk_base):
@@ -1003,8 +1044,16 @@ class _Evaluator:
             ai = ai + 1
 
         self.tracker.enter_include(span)
-        resolver: (str, BudgetTracker) -> Template = self.resolve_fn
-        imp_tpl: Template = resolver(safe_name, self.tracker)
+        if self.pre_macro_modules.contains(safe_name):
+            cached_macros: MacroTable = self.pre_macro_modules.get(safe_name)
+            self.tracker.exit_include()
+            return cached_macros
+        imp_tpl: Template = Template("", TemplateAst("", [], False, ""), TemplateInfo("", [], [], [], [], [], False, ""), "", TrustTier.Untrusted)
+        if self.pre_templates.contains(safe_name):
+            imp_tpl = self.pre_templates.get(safe_name)
+        else:
+            resolver: (str, BudgetTracker) -> Template = self.resolve_fn
+            imp_tpl = resolver(safe_name, self.tracker)
 
         imp_trust: TrustTier = min_trust_tier(self.options.trust_tier, imp_tpl.trust_tier)
         imp_opts: RenderOptions = _opts_with_trust(self.options, imp_trust)
@@ -1100,67 +1149,160 @@ class _Evaluator:
         iterable: Expr,
         body: list[Stmt],
         else_body: list[Stmt],
+        uses_loop: bool,
+        has_inner_set: bool,
+        has_closure: bool,
         span: SourceSpan
     ) -> None:
-        loop_base: HtmlContextTracker = self.html_ctx.clone()
+        track_ctx: bool = (not self.static_html_text_fast) and _tracks_markup_context(self.options.output_mode, self.options.autoescape)
+        loop_base: HtmlContextTracker = self.html_ctx
+        if track_ctx:
+            loop_base = self.html_ctx.clone()
         seq_val: Value = check_not_undef(self.eval_expr(iterable), self.options.undefined_policy, span)
         match seq_val:
             case Value.VList(items):
                 if len(targets) != 1:
                     raise GlyphTypeError(GLYPH_EVAL_TYPE, "list iteration expects 1 loop target variable", span, "use '{% for item in list %}'")
+                tname: str = targets[0]
+                if is_forbidden_key(tname):
+                    raise GlyphSecurityError(GLYPH_SECURITY_REFLECTION, "cannot bind restricted variable name", span, "choose a plain identifier")
                 n: int = len(items)
                 if n == 0:
                     if len(else_body) > 0:
                         self.scope.push_frame()
                         self.exec_stmts(else_body)
                         self.scope.pop_frame()
-                        if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
+                        if track_ctx:
                             if not self.html_ctx.same_state(loop_base):
                                 self.html_ctx.mark_unknown()
                     return
-                idx: int = 0
-                while idx < n:
-                    self.tracker.consume_loop_step(span)
+                reusable_loop_map: OrderedDict[str, Value] = OrderedDict[str, Value]()
+                reusable_loop_val: Value = Value.VMap(reusable_loop_map)
+                if uses_loop and not has_closure:
+                    reusable_loop_map.set("length", Value.VInt(n))
+                if not has_inner_set:
                     self.scope.push_frame()
-                    self.scope.set_local(targets[0], items[idx], span)
-                    self.scope.set_local("loop", make_loop_metadata(idx, n), span)
-                    self.exec_stmts(body)
+                    if uses_loop and not has_closure:
+                        self.scope.set_top_unchecked("loop", reusable_loop_val)
+                    try:
+                        idx: int = 0
+                        while idx < n:
+                            self.tracker.consume_loop_step(span)
+                            self.scope.set_top_unchecked(tname, items[idx])
+                            if uses_loop:
+                                if has_closure:
+                                    self.scope.set_top_unchecked("loop", make_loop_metadata(idx, n))
+                                else:
+                                    update_loop_metadata(reusable_loop_map, idx, n)
+                            self.exec_stmts(body)
+                            if track_ctx:
+                                if not self.html_ctx.same_state(loop_base):
+                                    self.html_ctx.mark_unknown()
+                            idx = idx + 1
+                    except Exception as err:
+                        self.scope.pop_frame()
+                        raise err
                     self.scope.pop_frame()
-                    if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
-                        if not self.html_ctx.same_state(loop_base):
-                            self.html_ctx.mark_unknown()
-                    idx = idx + 1
+                else:
+                    idx2: int = 0
+                    while idx2 < n:
+                        self.tracker.consume_loop_step(span)
+                        self.scope.push_frame()
+                        self.scope.set_top_unchecked(tname, items[idx2])
+                        if uses_loop:
+                            if has_closure:
+                                self.scope.set_top_unchecked("loop", make_loop_metadata(idx2, n))
+                            else:
+                                update_loop_metadata(reusable_loop_map, idx2, n)
+                                self.scope.set_top_unchecked("loop", reusable_loop_val)
+                        try:
+                            self.exec_stmts(body)
+                        except Exception as err2:
+                            self.scope.pop_frame()
+                            raise err2
+                        self.scope.pop_frame()
+                        if track_ctx:
+                            if not self.html_ctx.same_state(loop_base):
+                                self.html_ctx.mark_unknown()
+                        idx2 = idx2 + 1
             case Value.VMap(entries):
                 keys: list[str] = entries.keys_list()
                 kn: int = len(keys)
+                if len(targets) != 1 and len(targets) != 2:
+                    raise GlyphTypeError(GLYPH_EVAL_TYPE, "map iteration expects 1 or 2 target variables", span, "use '{% for k, v in map %}'")
+                tk0: str = targets[0]
+                if is_forbidden_key(tk0):
+                    raise GlyphSecurityError(GLYPH_SECURITY_REFLECTION, "cannot bind restricted variable name", span, "choose a plain identifier")
+                has_t1: bool = len(targets) == 2
+                tk1: str = ""
+                if has_t1:
+                    tk1 = targets[1]
+                    if is_forbidden_key(tk1):
+                        raise GlyphSecurityError(GLYPH_SECURITY_REFLECTION, "cannot bind restricted variable name", span, "choose a plain identifier")
                 if kn == 0:
                     if len(else_body) > 0:
                         self.scope.push_frame()
                         self.exec_stmts(else_body)
                         self.scope.pop_frame()
-                        if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
+                        if track_ctx:
                             if not self.html_ctx.same_state(loop_base):
                                 self.html_ctx.mark_unknown()
                     return
-                kidx: int = 0
-                while kidx < kn:
-                    self.tracker.consume_loop_step(span)
-                    key_s: str = keys[kidx]
+                reusable_loop_map_m: OrderedDict[str, Value] = OrderedDict[str, Value]()
+                reusable_loop_val_m: Value = Value.VMap(reusable_loop_map_m)
+                if uses_loop and not has_closure:
+                    reusable_loop_map_m.set("length", Value.VInt(kn))
+                if not has_inner_set:
                     self.scope.push_frame()
-                    if len(targets) == 1:
-                        self.scope.set_local(targets[0], Value.VStr(key_s), span)
-                    elif len(targets) == 2:
-                        self.scope.set_local(targets[0], Value.VStr(key_s), span)
-                        self.scope.set_local(targets[1], entries.get(key_s), span)
-                    else:
-                        raise GlyphTypeError(GLYPH_EVAL_TYPE, "map iteration expects 1 or 2 target variables", span, "use '{% for k, v in map %}'")
-                    self.scope.set_local("loop", make_loop_metadata(kidx, kn), span)
-                    self.exec_stmts(body)
+                    if uses_loop and not has_closure:
+                        self.scope.set_top_unchecked("loop", reusable_loop_val_m)
+                    try:
+                        kidx: int = 0
+                        while kidx < kn:
+                            self.tracker.consume_loop_step(span)
+                            key_s: str = keys[kidx]
+                            self.scope.set_top_unchecked(tk0, Value.VStr(key_s))
+                            if has_t1:
+                                self.scope.set_top_unchecked(tk1, entries.get(key_s))
+                            if uses_loop:
+                                if has_closure:
+                                    self.scope.set_top_unchecked("loop", make_loop_metadata(kidx, kn))
+                                else:
+                                    update_loop_metadata(reusable_loop_map_m, kidx, kn)
+                            self.exec_stmts(body)
+                            if track_ctx:
+                                if not self.html_ctx.same_state(loop_base):
+                                    self.html_ctx.mark_unknown()
+                            kidx = kidx + 1
+                    except Exception as err3:
+                        self.scope.pop_frame()
+                        raise err3
                     self.scope.pop_frame()
-                    if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
-                        if not self.html_ctx.same_state(loop_base):
-                            self.html_ctx.mark_unknown()
-                    kidx = kidx + 1
+                else:
+                    kidx2: int = 0
+                    while kidx2 < kn:
+                        self.tracker.consume_loop_step(span)
+                        key_s2: str = keys[kidx2]
+                        self.scope.push_frame()
+                        self.scope.set_top_unchecked(tk0, Value.VStr(key_s2))
+                        if has_t1:
+                            self.scope.set_top_unchecked(tk1, entries.get(key_s2))
+                        if uses_loop:
+                            if has_closure:
+                                self.scope.set_top_unchecked("loop", make_loop_metadata(kidx2, kn))
+                            else:
+                                update_loop_metadata(reusable_loop_map_m, kidx2, kn)
+                                self.scope.set_top_unchecked("loop", reusable_loop_val_m)
+                        try:
+                            self.exec_stmts(body)
+                        except Exception as err4:
+                            self.scope.pop_frame()
+                            raise err4
+                        self.scope.pop_frame()
+                        if track_ctx:
+                            if not self.html_ctx.same_state(loop_base):
+                                self.html_ctx.mark_unknown()
+                        kidx2 = kidx2 + 1
             case _:
                 raise GlyphTypeError(GLYPH_EVAL_TYPE, "for-loop iterable must be a list or map", span, "iterate over a list or map")
 
@@ -1227,17 +1369,20 @@ class _Evaluator:
             ai = ai + 1
 
         self.tracker.enter_include(span)
-        resolver: (str, BudgetTracker) -> Template = self.resolve_fn
         found: bool = True
         child_tpl: Template = Template("", TemplateAst("", [], False, ""), TemplateInfo("", [], [], [], [], [], False, ""), "", TrustTier.Untrusted)
-        try:
-            child_tpl = resolver(inc_name, self.tracker)
-        except GlyphLoadError as le:
-            if ignore_missing and le.code == GLYPH_LOADER_NOT_FOUND:
-                found = False
-            else:
-                self.tracker.exit_include()
-                raise le
+        if is_literal and self.pre_templates.contains(inc_name):
+            child_tpl = self.pre_templates.get(inc_name)
+        else:
+            resolver: (str, BudgetTracker) -> Template = self.resolve_fn
+            try:
+                child_tpl = resolver(inc_name, self.tracker)
+            except GlyphLoadError as le:
+                if ignore_missing and le.code == GLYPH_LOADER_NOT_FOUND:
+                    found = False
+                else:
+                    self.tracker.exit_include()
+                    raise le
 
         if not found:
             self.tracker.exit_include()
@@ -1281,6 +1426,8 @@ class _Evaluator:
             HtmlContextTracker(),
             self.catalog
         )
+        child_ev.pre_templates = child_tpl.pre_templates
+        child_ev.pre_macro_modules = child_tpl.pre_macro_modules
         child_ev.exec_stmts(child_tpl.ast.body)
         if _tracks_markup_context(self.options.output_mode, self.options.autoescape):
             if not child_ev.html_ctx.same_state(child_inc_base):
@@ -1668,8 +1815,21 @@ def _execute_unlocked(
     catalog: TranslationCatalog
 ) -> RenderResult:
     if tpl.ast.has_extends:
-        layers: list[TemplateLayer] = _build_chain_layers(tpl, tracker, has_resolver, resolve_fn)
-        chain: InheritanceChain = build_inheritance_chain(layers)
+        chain: InheritanceChain = _empty_chain()
+        if tpl.has_pre_chain:
+            chain = tpl.pre_chain
+            depth_n: int = len(chain.layers_child_to_root) - 1
+            di: int = 0
+            while di < depth_n:
+                tracker.enter_include(SourceSpan(tpl.logical_name, 1, 1, 0, 0))
+                di = di + 1
+            dj: int = 0
+            while dj < depth_n:
+                tracker.exit_include()
+                dj = dj + 1
+        else:
+            layers: list[TemplateLayer] = _build_chain_layers(tpl, tracker, has_resolver, resolve_fn)
+            chain = build_inheritance_chain(layers)
         eff_trust: TrustTier = min_trust_tier(options.trust_tier, chain.effective_trust)
         eff_opts: RenderOptions = _opts_with_trust(options, eff_trust)
         eff_filters: FilterRegistry = _filters_for_trust(filters, eff_trust)
@@ -1677,8 +1837,8 @@ def _execute_unlocked(
         scope: RenderScope = RenderScope(root_vars)
         active: list[str] = []
         li: int = 0
-        while li < len(layers):
-            active.append(layers[li].logical_name)
+        while li < len(chain.layers_child_to_root):
+            active.append(chain.layers_child_to_root[li].logical_name)
             li = li + 1
 
         ev: _Evaluator = _Evaluator(
@@ -1703,13 +1863,15 @@ def _execute_unlocked(
             HtmlContextTracker(),
             catalog
         )
+        ev.pre_templates = tpl.pre_templates
+        ev.pre_macro_modules = tpl.pre_macro_modules
         # Execute top-level declarations from base down to leaf child (so child overrides base declarations),
         # then execute the root layout body with block dispatch.
-        ri: int = len(layers) - 1
+        ri: int = len(chain.layers_child_to_root) - 1
         while ri >= 0:
-            ev.exec_declarations_only(layers[ri].ast.body)
+            ev.exec_declarations_only(chain.layers_child_to_root[ri].ast.body)
             ri = ri - 1
-        root_layer: TemplateLayer = layers[len(layers) - 1]
+        root_layer: TemplateLayer = chain.layers_child_to_root[len(chain.layers_child_to_root) - 1]
         ev.exec_stmts(root_layer.ast.body)
         writer.flush()
         return _make_render_result(writer, tracker)
@@ -1741,9 +1903,70 @@ def _execute_unlocked(
         HtmlContextTracker(),
         catalog
     )
+    ev2.pre_templates = tpl.pre_templates
+    ev2.pre_macro_modules = tpl.pre_macro_modules
+    is_html_out: bool = False
+    match eff_opts2.output_mode:
+        case OutputMode.Html:
+            is_html_out = True
+        case _:
+            is_html_out = False
+    ev2.static_html_text_fast = tpl.ast.static_html_balanced and eff_opts2.autoescape and is_html_out
     ev2.exec_stmts(tpl.ast.body)
     writer.flush()
     return _make_render_result(writer, tracker)
+
+def build_chain_layers(
+    leaf: Template,
+    tracker: BudgetTracker,
+    has_resolver: bool,
+    resolve_fn: (str, BudgetTracker) -> Template
+) -> list[TemplateLayer]:
+    return _build_chain_layers(leaf, tracker, has_resolver, resolve_fn)
+
+def pre_eval_macro_table(
+    imp_tpl: Template,
+    tracker: BudgetTracker,
+    filters: FilterRegistry,
+    tests: TestRegistry,
+    functions: FunctionRegistry,
+    options: RenderOptions,
+    allow_dynamic_include: bool,
+    resolve_fn: (str, BudgetTracker) -> Template,
+    catalog: TranslationCatalog
+) -> MacroTable:
+    imp_trust: TrustTier = min_trust_tier(options.trust_tier, imp_tpl.trust_tier)
+    imp_opts: RenderOptions = _opts_with_trust(options, imp_trust)
+    imp_filters: FilterRegistry = _filters_for_trust(filters, imp_trust)
+    imp_scope: RenderScope = RenderScope(OrderedDict[str, Value]())
+    imp_macros: MacroTable = MacroTable()
+    imp_writer: GlyphWriter = GlyphWriter(tracker)
+    imp_ev: _Evaluator = _Evaluator(
+        imp_scope,
+        tracker,
+        imp_writer,
+        imp_filters,
+        tests,
+        functions,
+        imp_opts,
+        [imp_tpl.logical_name],
+        allow_dynamic_include,
+        True,
+        resolve_fn,
+        imp_macros,
+        False,
+        _empty_chain(),
+        "",
+        -1,
+        False,
+        _empty_caller(),
+        HtmlContextTracker(),
+        catalog
+    )
+    imp_ev.pre_templates = imp_tpl.pre_templates
+    imp_ev.pre_macro_modules = imp_tpl.pre_macro_modules
+    imp_ev.exec_declarations_only(imp_tpl.ast.body)
+    return imp_macros
 
 def execute_template_with_catalog(
     tpl: Template,
